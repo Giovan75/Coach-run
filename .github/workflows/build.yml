@@ -1,0 +1,43 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build archive (unsigned, device)
+        run: |
+          xcodebuild \
+            -project CoachRun.xcodeproj \
+            -scheme CoachRun \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/CoachRun.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            archive
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R "build/CoachRun.xcarchive/Products/Applications/CoachRun.app" build/Payload/
+          cd build
+          zip -r CoachRun-unsigned.ipa Payload
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CoachRun-unsigned-ipa
+          path: build/CoachRun-unsigned.ipa
+          retention-days: 14
