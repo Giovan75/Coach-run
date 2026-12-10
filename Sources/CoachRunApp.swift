@@ -259,36 +259,50 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
     private func activateAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
-            // .duckOthers : baisse le volume de la musique pendant la phrase
-            // .interruptSpokenAudioAndMixWithOthers : pause les podcasts le temps de parler
-            try session.setCategory(.playback, mode: .spokenAudio,
-                                    options: [.mixWithOthers, .duckOthers, .interruptSpokenAudioAndMixWithOthers])
+            try session.setCategory(
+                AVAudioSession.Category.playback,
+                mode: AVAudioSession.Mode.spokenAudio,
+                options: [
+                    AVAudioSession.CategoryOptions.mixWithOthers,
+                    AVAudioSession.CategoryOptions.duckOthers,
+                    AVAudioSession.CategoryOptions.interruptSpokenAudioAndMixWithOthers
+                ]
+            )
             try session.setActive(true)
-        } catch { log("Audio session : \(error.localizedDescription)") }
+        } catch {
+            log("Audio session : \(error.localizedDescription)")
+        }
     }
 
     func speakTest() {
         activateAudioSession()
-        speakInternal("Test de la voix. Je serai ton coach : allure, cœur, projection et ravitaillement.")
+        let texte = "Test de la voix. Je serai ton coach : allure, coeur, projection et ravitaillement."
+        let utterance = AVSpeechSynthesisUtterance(string: texte)
+        utterance.voice = AVSpeechSynthesisVoice(language: "fr-FR")
+        utterance.rate = 0.52
+        synth.speak(utterance)
+        log("🗣 " + texte)
     }
 
     private func speak(_ text: String) {
         activateAudioSession()
-        speakInternal(text)
-    }
-
-    private func speakInternal(_ text: String) {
-        let u = AVSpeechSynthesisUtterance(text)
-        u.voice = AVSpeechSynthesisVoice(language: "fr-FR")
-        u.rate = 0.52
-        synth.speak(u)
+        let utterance = AVSpeechSynthesisUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "fr-FR")
+        utterance.rate = 0.52
+        synth.speak(utterance)
         log("🗣 " + text)
     }
 
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechSynthesisUtterance) {
-        // Rend le volume complet à Spotify / au podcast dès que le coach a fini
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+    func speechSynthesizer(
+        _ synthesizer: AVSpeechSynthesizer,
+        didFinish utterance: AVSpeechSynthesisUtterance
+    ) {
+        try? AVAudioSession.sharedInstance().setActive(
+            false,
+            options: AVAudioSession.ActivationOptions.notifyOthersOnDeactivation
+        )
     }
+
 
     // MARK: Fréquence cardiaque (Bluetooth LE, service Heart Rate 0x180D)
 
