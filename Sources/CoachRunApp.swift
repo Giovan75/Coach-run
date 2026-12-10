@@ -258,50 +258,48 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
 
     private func activateAudioSession() {
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(
-                AVAudioSession.Category.playback,
-                mode: AVAudioSession.Mode.spokenAudio,
-                options: [
-                    AVAudioSession.CategoryOptions.mixWithOthers,
-                    AVAudioSession.CategoryOptions.duckOthers,
-                    AVAudioSession.CategoryOptions.interruptSpokenAudioAndMixWithOthers
-                ]
+            try AVAudioSession.sharedInstance().setCategory(
+                .playback,
+                mode: .spokenAudio,
+                options: [.mixWithOthers, .duckOthers, .interruptSpokenAudioAndMixWithOthers]
             )
-            try session.setActive(true)
+            try AVAudioSession.sharedInstance().setActive(true)
         } catch {
             log("Audio session : \(error.localizedDescription)")
         }
     }
 
+    private func makeUtterance(_ text: String) -> AVSpeechUtterance {
+        let u = AVSpeechUtterance(string: text)
+        u.voice = AVSpeechSynthesisVoice(language: "fr-FR")
+        u.rate = 0.52
+        return u
+    }
+
     func speakTest() {
         activateAudioSession()
         let texte = "Test de la voix. Je serai ton coach : allure, coeur, projection et ravitaillement."
-        let utterance = AVSpeechSynthesisUtterance(string: texte)
-        utterance.voice = AVSpeechSynthesisVoice(language: "fr-FR")
-        utterance.rate = 0.52
-        synth.speak(utterance)
+        synth.speak(makeUtterance(texte))
         log("🗣 " + texte)
     }
 
     private func speak(_ text: String) {
         activateAudioSession()
-        let utterance = AVSpeechSynthesisUtterance(string: text)
-        utterance.voice = AVSpeechSynthesisVoice(language: "fr-FR")
-        utterance.rate = 0.52
-        synth.speak(utterance)
+        synth.speak(makeUtterance(text))
         log("🗣 " + text)
     }
 
     func speechSynthesizer(
         _ synthesizer: AVSpeechSynthesizer,
-        didFinish utterance: AVSpeechSynthesisUtterance
+        didFinish utterance: AVSpeechUtterance
     ) {
         try? AVAudioSession.sharedInstance().setActive(
             false,
-            options: AVAudioSession.ActivationOptions.notifyOthersOnDeactivation
+            options: .notifyOthersOnDeactivation
         )
     }
+
+
 
 
     // MARK: Fréquence cardiaque (Bluetooth LE, service Heart Rate 0x180D)
