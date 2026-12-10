@@ -19,6 +19,9 @@ targets:
     platform: iOS
     sources:
       - Sources
+    scheme:
+      archive:
+        config: Release
     info:
       path: Info.plist
       properties:
@@ -40,3 +43,5 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.coachrun.app
         PRODUCT_NAME: CoachRun
         ENABLE_BITCODE: "NO"
+
+
