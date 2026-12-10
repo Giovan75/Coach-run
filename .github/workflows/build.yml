@@ -16,23 +16,36 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Build archive (unsigned, device)
+      - name: List targets (diagnostic)
+        run: xcodebuild -list -project CoachRun.xcodeproj
+
+      - name: Build (unsigned, device)
         run: |
+          set -o pipefail
           xcodebuild \
             -project CoachRun.xcodeproj \
-            -scheme CoachRun \
+            -target CoachRun \
             -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -archivePath build/CoachRun.xcarchive \
+            -sdk iphoneos \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            archive
+            build 2>&1 | tee build.log | tail -40
+
+      - name: Upload build log (si échec)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
 
       - name: Package unsigned IPA
         run: |
-          mkdir -p build/Payload
-          cp -R "build/CoachRun.xcarchive/Products/Applications/CoachRun.app" build/Payload/
-          cd build
+          APP=$(find build -name "CoachRun.app" -type d | head -1)
+          echo "App trouvée : $APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
           zip -r CoachRun-unsigned.ipa Payload
 
       - name: Upload artifact
@@ -41,3 +54,4 @@ jobs:
           name: CoachRun-unsigned-ipa
           path: build/CoachRun-unsigned.ipa
           retention-days: 14
+
