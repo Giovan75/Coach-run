@@ -38,18 +38,30 @@ jobs:
 
       - name: Package unsigned IPA
         run: |
-          APP=$(find build -name "CoachRun.app" -type d | head -1)
+          APP=$(find . -name "CoachRun.app" -type d -not -path "*/.*" | head -1)
           echo "App trouvée : $APP"
+          rm -rf Payload
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -r CoachRun-unsigned.ipa Payload
+          ls -la CoachRun-unsigned.ipa
 
-      - name: Upload artifact
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: CoachRun-unsigned-ipa
-          path: build/CoachRun-unsigned.ipa
+          path: CoachRun-unsigned.ipa
           retention-days: 14
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          retention-days: 7
+
+
 
 
 
