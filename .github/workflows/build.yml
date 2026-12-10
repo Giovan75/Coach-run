@@ -16,9 +16,6 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: List targets (diagnostic)
-        run: xcodebuild -list -project CoachRun.xcodeproj
-
       - name: Build (unsigned, device)
         run: |
           set -o pipefail
@@ -33,12 +30,11 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build 2>&1 | tee build.log | tail -40
 
-      - name: Upload build log (si échec)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: build.log
+      - name: Show Swift errors
+        if: failure()
+        run: |
+          echo "===== ERREURS ====="
+          grep "error:" build.log | head -30
 
       - name: Package unsigned IPA
         run: |
@@ -54,4 +50,6 @@ jobs:
           name: CoachRun-unsigned-ipa
           path: build/CoachRun-unsigned.ipa
           retention-days: 14
+
+
 
