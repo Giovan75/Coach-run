@@ -9,7 +9,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
+      - name: Normalize app icon
+        run: |
+          SRC=$(ls Resources/Assets.xcassets/AppIcon.appiconset/*.png 2>/dev/null | head -1)
+          if [ -n "$SRC" ]; then
+            mv "$SRC" Resources/Assets.xcassets/AppIcon.appiconset/icon_1024.png
+            sips -z 1024 1024 Resources/Assets.xcassets/AppIcon.appiconset/icon_1024.png
+          fi
       - name: Install XcodeGen
         run: brew install xcodegen
 
