@@ -1,6 +1,6 @@
-Coach Run iOS v2 · swift
-
-
+// Coach Run iOS v2 · swift
+// 
+// 
 //
 //  CoachRun — Coach vocal de course à pied pour iPhone (sideload)
 //  v2 : allure au clavier · voix premium/personnelle · conseils scientifiques
@@ -601,5 +601,4 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding().background(RoundedRectangle(cornerRadius: 16).fill(Color(uiColor: .secondarySystemGroupedBackground)))
     }
-}
 }
