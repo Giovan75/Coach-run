@@ -9,13 +9,29 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
       - name: Normalize app icon
         run: |
-          SRC=$(ls Resources/Assets.xcassets/AppIcon.appiconset/*.png 2>/dev/null | head -1)
-          if [ -n "$SRC" ]; then
-            mv "$SRC" Resources/Assets.xcassets/AppIcon.appiconset/icon_1024.png
-            sips -z 1024 1024 Resources/Assets.xcassets/AppIcon.appiconset/icon_1024.png
+          SET=Resources/Assets.xcassets/AppIcon.appiconset
+          echo "=== Contenu du dossier icône ==="
+          ls -la "$SET" || echo "⚠️ DOSSIER INTROUVABLE"
+          IMG=$(ls "$SET"/*.png "$SET"/*.jpg "$SET"/*.jpeg 2>/dev/null | head -1)
+          if [ -z "$IMG" ]; then
+            echo "❌ AUCUNE IMAGE TROUVÉE — l'upload n'a pas fonctionné"
+          else
+            echo "Image source : $IMG"
+            # 1) Aplatir (retire le canal alpha, obligatoire pour une icône iOS)
+            sips -s format jpeg "$IMG" --out /tmp/icon_flat.jpg >/dev/null
+            # 2) Redimensionner en 1024x1024 PNG sans alpha
+            sips -s format png /tmp/icon_flat.jpg --out /tmp/icon.png >/dev/null
+            sips -z 1024 1024 /tmp/icon.png >/dev/null
+            # 3) Mettre en place sous le nom exact attendu par Contents.json
+            cp /tmp/icon.png "$SET/icon_1024.png"
+            if [ "$IMG" != "$SET/icon_1024.png" ]; then rm -f "$IMG"; fi
+            echo "✅ Icône prête : 1024x1024, sans alpha"
+            sips -g pixelWidth -g pixelHeight "$SET/icon_1024.png"
           fi
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -52,6 +68,18 @@ jobs:
           zip -r CoachRun-unsigned.ipa Payload
           ls -la CoachRun-unsigned.ipa
 
+      - name: Verify icon in app
+        run: |
+          APP=$(find . -name "CoachRun.app" -type d -not -path "*/.*" | head -1)
+          echo "=== Contenu de l'app ==="
+          ls -la "$APP"
+          if [ -f "$APP/Assets.car" ]; then
+            echo "✅ Assets.car présent (catalogue compilé)"
+            xcrun assetutil --info "$APP/Assets.car" | grep -i -A3 "appicon" || echo "⚠️ AppIcon introuvable dans le catalogue"
+          else
+            echo "❌ PAS d'Assets.car — l'asset catalog n'a pas été compilé dans l'app"
+          fi
+
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
@@ -66,8 +94,5 @@ jobs:
           name: build-log
           path: build.log
           retention-days: 7
-
-
-
 
 
