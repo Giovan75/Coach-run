@@ -1,5 +1,9 @@
+Coach Run iOS v2 · swift
+
+
 //
 //  CoachRun — Coach vocal de course à pied pour iPhone (sideload)
+//  v2 : allure au clavier · voix premium/personnelle · conseils scientifiques
 //
 //  Structure du dépôt :
 //    Sources/CoachRunApp.swift        <- CE fichier
@@ -30,8 +34,7 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
     enum State { case idle, running, paused }
 
     // ---- Réglages persistés ----
-    @AppStorage("targetPaceMin") var targetPaceMin = 5
-    @AppStorage("targetPaceSec") var targetPaceSecSet = 30
+    @AppStorage("targetPaceStr") var targetPaceStr = "5:30"   // "m:ss", saisie libre au clavier
     @AppStorage("goalDist")      var goalDist = 21.1
     @AppStorage("maxHR")         var maxHR = 185.0
     @AppStorage("hrTargetPct")   var hrTargetPct = 80.0
@@ -39,6 +42,7 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
     @AppStorage("drinkMin")      var drinkMin = 15.0
     @AppStorage("fuelStart")     var fuelStart = 45.0
     @AppStorage("fuelEvery")     var fuelEvery = 30.0
+    @AppStorage("tipsEnabled")   var tipsEnabled = true
 
     // ---- Données live ----
     @Published var state: State = .idle
@@ -61,6 +65,7 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
     private var lastFuelMinute = -1.0
     private var driftSince: TimeInterval?
     private var hrHighSince: TimeInterval?
+    private var tipIndex = 0
 
     private let loc = CLLocationManager()
     private var bleCentral: CBCentralManager?
@@ -76,6 +81,100 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
         loc.allowsBackgroundLocationUpdates = true          // GPS écran verrouillé
         loc.showsBackgroundLocationIndicator = true
         synth.delegate = self
+    }
+
+    // MARK: Allure cible (saisie clavier "m:ss")
+
+    /// Allure cible en secondes/km. Tolère "5:30", "5,5", "5.5" (minutes décimales) ou "330".
+    var targetPaceSeconds: Double {
+        let cleaned = targetPaceStr
+            .replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: ",", with: ".")
+        if let total = Double(cleaned), !cleaned.contains(":") {
+            // "<300" → secondes brutes ; ">=100" → considéré comme des secondes aussi
+            // "5.5" → minutes décimales
+            if cleaned.contains(".") && total < 100 { return total * 60 }
+            return total
+        }
+        let parts = cleaned.split(separator: ":").compactMap { Double($0) }
+        if parts.count == 2 { return parts[0] * 60 + parts[1] }
+        if parts.count == 1 { return parts[0] }
+        return 330 // 5:30 par défaut si entrée invalide
+    }
+
+    var targetPaceLabel: String {
+        paceString(targetPaceSeconds)
+    }
+
+    // MARK: Voix — sélection de la meilleure voix française disponible
+    //
+    // Priorité : 1) Voix Personnalisée (iOS 17+, settings > Accessibilité > Voix personnelle)
+    //            2) Voix Premium téléchargée
+    //            3) Voix Améliorée téléchargée
+    //            4) Voix française système par défaut
+    //
+    // Pour une voix naturelle gratuite : Réglages > Accessibilité > Contenu énoncé >
+    // Voix > Français > (ex. Amélie, Thomas) > télécharger la version "Améliorée" ou "Premium".
+
+    func requestVoiceSetup() {
+        if #available(iOS 17.0, *) {
+            AVSpeechSynthesizer.requestPersonalVoiceAuthorization { status in
+                DispatchQueue.main.async {
+                    switch status {
+                    case .authorized:
+                        self.statusLine = "Voix personnelle autorisée ✅"
+                    case .denied, .unsupported:
+                        self.statusLine = "Astuce : télécharge une voix 'Améliorée' (Réglages > Accessibilité > Contenu énoncé > Voix)."
+                    @unknown default:
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private func bestFrenchVoice() -> AVSpeechSynthesisVoice? {
+        let fr = AVSpeechSynthesisVoice.speechVoices().filter { $0.language.hasPrefix("fr") }
+        if #available(iOS 17.0, *) {
+            if let pv = fr.first(where: { $0.voiceTraits.contains(.isPersonalVoice) }) { return pv }
+        }
+        if let prem = fr.first(where: { $0.quality == .premium }) { return prem }
+        if let enh = fr.first(where: { $0.quality == .enhanced }) { return enh }
+        return fr.first
+    }
+
+    // MARK: Conseils scientifiques (rotatifs)
+    //
+    // Sources des repères cités :
+    //  - Position stand conjoint ACSM / Academy of Nutrition and Dietetics /
+    //    Dietitians of Canada (2016) et Jeukendrup (2014) :
+    //    glucides 30-60 g/h pour 1-2,5 h d'effort ; 60-90 g/h au-delà de 2,5 h
+    //    avec mélange glucose-fructose (2:1) ; pas de glucides nécessaires < 45 min.
+    //  - Hydratation : 400-800 ml/h selon la météo et la sudation (ACSM),
+    //    boissons ~6 % de glucides (~30 g/600 ml) si apport hydrique + énergétique combiné.
+    //  - Cadence : 170-180 pas/min réduit la surextension et le freinage
+    //    (Heiderscheit et al., 2011, Medicine & Science in Sports & Exercise).
+    //  - Stratégie : départ prudent / négative split = meilleures performances
+    //    documentées sur marathon (analyses de courses réelles).
+
+    private let scienceTips: [String] = [
+        "Repère scientifique : sous 45 minutes d'effort, pas besoin de glucides. Au-delà, vise 30 à 60 grammes par heure, soit environ un gel de 25 grammes toutes les 30 à 40 minutes.",
+        "Au-delà de 2 heures 30 d'effort, la cible monte à 60 à 90 grammes de glucides par heure, avec un mélange glucose-fructose, car l'intestin absorbe mieux avec deux transporteurs différents.",
+        "Hydratation : 400 à 800 millilitres par heure selon la chaleur et ta sudation. Par temps frais et effort court, boire à la soif suffit.",
+        "Cadence : viser 170 à 180 pas par minute réduit la foulée excessive, l'impact au sol et le freinage. Petits pas rapides en côte.",
+        "Statistiquement, un départ prudent avec seconde moitié légèrement plus rapide donne les meilleurs chronos. Ne joue jamais un chrono sur les 3 premiers kilomètres.",
+        "En montée, raccourcis la foulée et augmente la cadence. En descente, penche légèrement le buste en avant plutôt que de freiner talon-avant.",
+        "La respiration nasale en échauffement aide au relâchement, mais en effort soutenu, respire par la bouche, librement. La règle : parler en phrases complètes à l'allure facile.",
+        "Si ta fréquence cardiaque dérive à allure constante, c'est le signe de fatigue ou de chaleur : privilégie boire, ralentis légèrement plutôt que de forcer.",
+        "Pour une boisson d'effort utile : environ 6 pour cent de glucides, soit 30 grammes pour 600 millilitres, plus du sodium si l'effort dépasse 2 heures.",
+        "Rappel course : rien de nouveau le jour J. Tout gel, boisson ou intervalle testé aujourd'hui doit avoir été répété à l'entraînement."
+    ]
+
+    private func nextTip() -> String {
+        guard tipsEnabled else { return "" }
+        let tip = scienceTips[tipIndex % scienceTips.count]
+        tipIndex += 1
+        return " " + tip
     }
 
     // MARK: Contrôles
@@ -96,7 +195,8 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
         lastFix = nil
         loc.startUpdatingLocation()
         connectHR()
-        speak("Coach démarré. Objectif \(targetPaceMin) minutes \(targetPaceSecSet) secondes au kilomètre sur \(fmt(goalDist, 1)) kilomètres. C'est parti, bonne sortie !")
+        requestVoiceSetup()
+        speak("Coach démarré. Objectif \(targetPaceLabel) au kilomètre sur \(fmt(goalDist, 1)) kilomètres. C'est parti, bonne sortie !")
     }
 
     func pause() {
@@ -109,7 +209,7 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
     func resume() {
         guard state == .paused else { return }
         state = .running
-        startTimestamp = Date()   // elapsed repart de accumulatedBeforePause
+        startTimestamp = Date()
         speak("On repart !")
     }
 
@@ -168,7 +268,7 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
             announceKm(km)
         }
         let minute = floor(elapsed / 60)
-        // Point périodique
+        // Point périodique + conseil rotatif
         if minute > 0, annMin > 0, minute.truncatingRemainder(dividingBy: annMin) == 0, minute != lastAnnMinute {
             lastAnnMinute = minute
             var msg = "\(Int(minute)) minutes. "
@@ -176,22 +276,27 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
             msg += p.isFinite ? "Allure \(paceString(p)). " : "Distance \(fmt(distance / 1000, 2)) kilomètres. "
             if hr > 0 { msg += "FC \(hr). " }
             msg += "Projection \(projectionString)."
+            msg += nextTip()
             speak(msg)
         }
-        // Hydratation
+        // Hydratation — repère ACSM : 400-800 ml/h
         if drinkMin > 0, minute > 0, minute.truncatingRemainder(dividingBy: drinkMin) == 0, minute != lastDrinkMinute {
             lastDrinkMinute = minute
-            speak("Pense à boire quelques gorgées maintenant.")
+            speak("Bois 2 à 3 gorgées maintenant : environ 400 à 800 millilitres par heure d'effort selon la chaleur.")
         }
-        // Ravitaillement
+        // Ravitaillement — repères ACSM/AND/DC 2016 : 30-60 g/h jusqu'à 2h30, 60-90 g/h au-delà
         if fuelStart > 0, minute >= fuelStart, fuelEvery > 0,
            (minute - fuelStart).truncatingRemainder(dividingBy: fuelEvery) == 0, minute != lastFuelMinute {
             lastFuelMinute = minute
-            speak("\(Int(minute)) minutes d'effort : prends un gel ou une source de glucides avec un peu d'eau.")
+            if elapsed >= 150 * 60 {
+                speak("Effort long : cible 60 à 90 grammes de glucides par heure, en mélange glucose-fructose. Gel ou boisson sucrée avec un peu d'eau.")
+            } else {
+                speak("Prends un gel maintenant : environ 25 grammes de glucides, ce qui te met sur une cible de 30 à 60 grammes par heure.")
+            }
         }
         // Dérive d'allure
         let p = rollingPace()
-        let target = Double(targetPaceMin * 60 + targetPaceSecSet)
+        let target = targetPaceSeconds
         if p.isFinite {
             let diff = p - target
             if abs(diff) > 18 {
@@ -199,9 +304,9 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
                 else if elapsed - driftSince! > 45 {
                     driftSince = elapsed
                     if diff > 0 {
-                        speak("Attention, tu ralentis : \(Int(diff)) secondes de plus que l'allure cible. Raccourcis la foulée et relance progressivement.")
+                        speak("Attention, tu ralentis : \(Int(diff)) secondes de plus que l'allure cible. Raccourcis la foulée, augmentes légèrement la cadence, relance progressivement.")
                     } else {
-                        speak("Tu es en avance de \(Int(-diff)) secondes au kilomètre. Relâche légèrement si tu veux tenir jusqu'au bout.")
+                        speak("Tu es en avance de \(Int(-diff)) secondes au kilomètre. Les meilleurs chronos se construisent avec une seconde moitié plus rapide : garde la marge, ne consomme pas ton avance maintenant.")
                     }
                 }
             } else { driftSince = nil }
@@ -213,7 +318,7 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
                 if hrHighSince == nil { hrHighSince = elapsed }
                 else if elapsed - hrHighSince! > 60 {
                     hrHighSince = elapsed
-                    speak("Fréquence cardiaque élevée : \(hr) battements. Ralentis un peu et respire profondément.")
+                    speak("Fréquence cardiaque élevée : \(hr) battements. Si elle dérive à allure constante, c'est fatigue ou chaleur : ralentis un peu et respire profondément.")
                 }
             } else { hrHighSince = nil }
         }
@@ -221,7 +326,7 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
 
     private func announceKm(_ km: Int) {
         let p = rollingPace()
-        let target = Double(targetPaceMin * 60 + targetPaceSecSet)
+        let target = targetPaceSeconds
         var msg = "Kilomètre \(km). "
         if p.isFinite {
             let diff = Int(p - target)
@@ -271,16 +376,19 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
 
     private func makeUtterance(_ text: String) -> AVSpeechUtterance {
         let u = AVSpeechUtterance(string: text)
-        u.voice = AVSpeechSynthesisVoice(language: "fr-FR")
-        u.rate = 0.52
+        u.voice = bestFrenchVoice()
+        u.rate = 0.5
+        u.pitchMultiplier = 1.0
         return u
     }
 
     func speakTest() {
         activateAudioSession()
-        let texte = "Test de la voix. Je serai ton coach : allure, coeur, projection et ravitaillement."
+        requestVoiceSetup()
+        let texte = "Test de la voix. Je serai ton coach : allure, coeur, projection, ravitaillement et conseils."
         synth.speak(makeUtterance(texte))
         log("🗣 " + texte)
+        log("Voix utilisée : \(bestFrenchVoice()?.name ?? "système") (qualité \(bestFrenchVoice()?.quality.rawValue ?? 0))")
     }
 
     private func speak(_ text: String) {
@@ -298,9 +406,6 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
             options: .notifyOthersOnDeactivation
         )
     }
-
-
-
 
     // MARK: Fréquence cardiaque (Bluetooth LE, service Heart Rate 0x180D)
 
@@ -404,7 +509,7 @@ struct ContentView: View {
                 stat(coach.fmt(coach.distance / 1000, 2), "km")
                 stat(coach.paceString(coach.currentPace), "/km")
             }
-            let target = Double(coach.targetPaceMin * 60 + coach.targetPaceSecSet)
+            let target = coach.targetPaceSeconds
             let diff = coach.currentPace - target
             Text(diff.isFinite ?
                  (abs(diff) <= 10 ? "✔ Sur l'objectif"
@@ -456,8 +561,20 @@ struct ContentView: View {
     private var settingsCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Réglages").font(.headline)
+
+            HStack {
+                Text("Allure cible").font(.subheadline)
+                Spacer()
+                TextField("5:30", text: $coach.targetPaceStr)
+                    .keyboardType(.numbersAndPunctuation)
+                    .multilineTextAlignment(.center)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 80)
+                Text("/km").font(.subheadline).foregroundStyle(.secondary)
+            }
+            Text("Format libre : 5:30, ou 4:58… (minutes:secondes)").font(.caption2).foregroundStyle(.tertiary)
+
             Grid(horizontalSpacing: 14, verticalSpacing: 10) {
-                GridRow { Stepper(value: $coach.targetPaceMin, in: 2...12) { Text("Allure cible : \(coach.targetPaceMin)'\(String(format: "%02d", coach.targetPaceSecSet))/km") } }
                 GridRow { Stepper(value: $coach.goalDist, in: 1...100, step: 0.1) { Text("Distance : \(coach.fmt(coach.goalDist, 1)) km") } }
                 GridRow { Stepper(value: $coach.maxHR, in: 100...220) { Text("FC max : \(Int(coach.maxHR)) bpm") } }
                 GridRow { Stepper(value: $coach.hrTargetPct, in: 50...95) { Text("FC cible : \(Int(coach.hrTargetPct)) %") } }
@@ -465,9 +582,13 @@ struct ContentView: View {
                 GridRow { Stepper(value: $coach.drinkMin, in: 5...60, step: 5) { Text("Boisson : toutes les \(Int(coach.drinkMin)) min") } }
                 GridRow { Stepper(value: $coach.fuelStart, in: 0...120, step: 5) { Text("1er gel : à \(Int(coach.fuelStart)) min") } }
                 GridRow { Stepper(value: $coach.fuelEvery, in: 10...60, step: 5) { Text("Puis gels : toutes les \(Int(coach.fuelEvery)) min") } }
-            }.font(.subheadline)
+                GridRow { Toggle("Conseils scientifiques", isOn: $coach.tipsEnabled).font(.subheadline) }
+            }
+
             Button("🔊 Tester la voix") { coach.speakTest() }
                 .font(.subheadline)
+            Text("Pour une voix plus naturelle : Réglages > Accessibilité > Contenu énoncé > Voix > Français > télécharge une voix Améliorée ou Premium (Amélie, Thomas…). Avec iOS 17+, la Voix Personnelle (ta propre voix enregistrée) est utilisée automatiquement si elle existe.")
+                .font(.caption2).foregroundStyle(.tertiary)
         }
         .padding().background(RoundedRectangle(cornerRadius: 16).fill(Color(uiColor: .secondarySystemGroupedBackground)))
     }
@@ -480,4 +601,5 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding().background(RoundedRectangle(cornerRadius: 16).fill(Color(uiColor: .secondarySystemGroupedBackground)))
     }
+}
 }
