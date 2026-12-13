@@ -1,9 +1,6 @@
-// Coach Run iOS v2 · swift
-// 
-// 
 //
 //  CoachRun — Coach vocal de course à pied pour iPhone (sideload)
-//  v2 : allure au clavier · voix premium/personnelle · conseils scientifiques
+//  v3 : icône · FC via HealthKit (montre Withings) en plus du capteur BLE
 //
 //  Structure du dépôt :
 //    Sources/CoachRunApp.swift        <- CE fichier
@@ -15,6 +12,7 @@ import SwiftUI
 import CoreLocation
 import CoreBluetooth
 import AVFoundation
+import HealthKit
 
 // MARK: - App
 
@@ -49,6 +47,7 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
     @Published var elapsed: TimeInterval = 0
     @Published var distance: Double = 0            // mètres
     @Published var hr: Int = 0
+    @Published var hrSource = ""                   // "BLE" ou "Montre (HealthKit)"
     @Published var statusLine = "Prêt."
     @Published var logLines: [String] = []
     @Published var gpsAccuracy: Double = -1
@@ -71,6 +70,8 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
     private var bleCentral: CBCentralManager?
     private var hrPeripheral: CBPeripheral?
     private let synth = AVSpeechSynthesizer()
+    private let healthStore = HKHealthStore()
+    private var hkQuery: HKAnchoredObjectQuery?
 
     override init() {
         super.init()
@@ -91,8 +92,6 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
             .replacingOccurrences(of: " ", with: "")
             .replacingOccurrences(of: ",", with: ".")
         if let total = Double(cleaned), !cleaned.contains(":") {
-            // "<300" → secondes brutes ; ">=100" → considéré comme des secondes aussi
-            // "5.5" → minutes décimales
             if cleaned.contains(".") && total < 100 { return total * 60 }
             return total
         }
@@ -112,9 +111,6 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
     //            2) Voix Premium téléchargée
     //            3) Voix Améliorée téléchargée
     //            4) Voix française système par défaut
-    //
-    // Pour une voix naturelle gratuite : Réglages > Accessibilité > Contenu énoncé >
-    // Voix > Français > (ex. Amélie, Thomas) > télécharger la version "Améliorée" ou "Premium".
 
     func requestVoiceSetup() {
         if #available(iOS 17.0, *) {
@@ -124,7 +120,7 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
                     case .authorized:
                         self.statusLine = "Voix personnelle autorisée ✅"
                     case .denied, .unsupported:
-                        self.statusLine = "Astuce : télécharge une voix 'Améliorée' (Réglages > Accessibilité > Contenu énoncé > Voix)."
+                        break
                     @unknown default:
                         break
                     }
@@ -407,7 +403,7 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
         )
     }
 
-    // MARK: Fréquence cardiaque (Bluetooth LE, service Heart Rate 0x180D)
+    // MARK: Fréquence cardiaque — canal 1 : capteur Bluetooth LE (service Heart Rate 0x180D)
 
     func connectHR() {
         if let central = bleCentral, central.state == .poweredOn {
@@ -415,6 +411,7 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
         } else {
             bleCentral = CBCentralManager(delegate: self, queue: nil)
         }
+        startHealthKitHR()   // canal 2 en parallèle ; le BLE prendra la priorité
     }
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -450,18 +447,88 @@ final class RunningCoach: NSObject, ObservableObject, CLLocationManagerDelegate,
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard let data = characteristic.value, !data.isEmpty else { return }
         let flags = data[data.startIndex]
+        var value = 0
         if flags & 0x01 == 0 {
-            hr = Int(data[data.index(after: data.startIndex)])
+            value = Int(data[data.index(after: data.startIndex)])
         } else if data.count >= 3 {
-            hr = Int(data[data.index(after: data.startIndex)]) | (Int(data[data.index(data.startIndex, offsetBy: 2)]) << 8)
+            value = Int(data[data.index(after: data.startIndex)]) | (Int(data[data.index(data.startIndex, offsetBy: 2)]) << 8)
+        }
+        guard value > 0 else { return }
+        DispatchQueue.main.async {
+            self.hr = value
+            self.hrSource = "BLE"
+        }
+    }
+
+    // MARK: Fréquence cardiaque — canal 2 : HealthKit (montre Withings via l'app Withings → Santé)
+    //
+    // La montre Withings ne diffuse pas sa FC en Bluetooth standard : elle passe par
+    // l'app Withings, qui écrit la FC dans Santé (HealthKit). On lit ici les nouveaux
+    // échantillons en continu. Les échantillons de plus de 90 secondes sont ignorés
+    // (données synchronisées en retard) pour ne jamais afficher une FC périmée.
+    // Le capteur BLE, s'il est connecté, a la priorité.
+
+    private func startHealthKitHR() {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            log("HealthKit indisponible sur cet appareil.")
+            return
+        }
+        let hrType = HKQuantityType(.heartRate)
+        healthStore.requestAuthorization(toShare: nil, read: [hrType]) { [weak self] success, error in
+            guard let self = self, success else {
+                DispatchQueue.main.async {
+                    self?.log("HealthKit : autorisation refusée\(error != nil ? " (\(error!.localizedDescription))" : "").")
+                }
+                return
+            }
+            DispatchQueue.main.async { self.log("HealthKit FC : autorisé, à l'écoute de ta montre…") }
+            let recentOnly = HKQuery.predicateForSamples(
+                withStart: Date(timeIntervalSinceNow: -90),
+                end: nil,
+                options: .strictStartDate
+            )
+            let query = HKAnchoredObjectQuery(
+                type: hrType,
+                predicate: recentOnly,
+                anchor: nil,
+                limit: HKObjectQueryNoLimit
+            ) { [weak self] _, samples, _, _, _ in
+                self?.handleHKSamples(samples)
+            }
+            query.updateHandler = { [weak self] _, samples, _, _, _ in
+                self?.handleHKSamples(samples)
+            }
+            self.hkQuery = query
+            self.healthStore.execute(query)
+        }
+    }
+
+    private func handleHKSamples(_ samples: [HKSample]?) {
+        guard let sample = samples?.compactMap({ $0 as? HKQuantitySample }).last else { return }
+        // Fraîcheur : ignorer tout échantillon de plus de 90 s (synchro retardée)
+        guard Date().timeIntervalSince(sample.endDate) < 90 else { return }
+        // Priorité au capteur BLE s'il est connecté
+        guard hrPeripheral == nil else { return }
+        let bpm = sample.quantity.doubleValue(
+            for: HKUnit.count().unitDivided(by: .minute())
+        )
+        guard bpm > 30, bpm < 250 else { return }
+        DispatchQueue.main.async {
+            self.hr = Int(bpm.rounded())
+            self.hrSource = "Montre (HealthKit)"
+            if self.statusLine.hasPrefix("FC") == false {
+                self.statusLine = "FC via ta montre (HealthKit) ✅"
+            }
         }
     }
 
     // MARK: Utilitaires
 
     func log(_ line: String) {
-        logLines.insert("[" + timeString + "] " + line, at: 0)
-        if logLines.count > 200 { logLines.removeLast() }
+        DispatchQueue.main.async {
+            self.logLines.insert("[" + self.timeString + "] " + line, at: 0)
+            if self.logLines.count > 200 { self.logLines.removeLast() }
+        }
     }
 
     var timeString: String { time(from: elapsed) }
@@ -522,6 +589,9 @@ struct ContentView: View {
                 stat(coach.paceString(coach.avgPace), "Moyenne", small: true)
                 stat(coach.projectionString, "Proj. \(coach.fmt(coach.goalDist, 1)) km", small: true)
                 stat(coach.hr > 0 ? "\(coach.hr)" : "—", "FC bpm", small: true)
+            }
+            if !coach.hrSource.isEmpty && coach.hr > 0 {
+                Text("FC : \(coach.hrSource)").font(.caption2).foregroundStyle(.secondary)
             }
             Text(coach.statusLine).font(.caption).foregroundStyle(.secondary)
             if coach.gpsAccuracy >= 0 {
@@ -587,7 +657,7 @@ struct ContentView: View {
 
             Button("🔊 Tester la voix") { coach.speakTest() }
                 .font(.subheadline)
-            Text("Pour une voix plus naturelle : Réglages > Accessibilité > Contenu énoncé > Voix > Français > télécharge une voix Améliorée ou Premium (Amélie, Thomas…). Avec iOS 17+, la Voix Personnelle (ta propre voix enregistrée) est utilisée automatiquement si elle existe.")
+            Text("Voix naturelle : Réglages > Accessibilité > Contenu énoncé > Voix > Français > télécharge une voix Améliorée ou Premium. iOS 17+ : ta Voix Personnelle (enregistrée dans Réglages) est utilisée automatiquement. FC : capteur Bluetooth prioritaire, sinon FC de ta montre via Santé.")
                 .font(.caption2).foregroundStyle(.tertiary)
         }
         .padding().background(RoundedRectangle(cornerRadius: 16).fill(Color(uiColor: .secondarySystemGroupedBackground)))
