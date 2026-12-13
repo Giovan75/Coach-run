@@ -37,10 +37,12 @@ targets:
           - location
           - bluetooth-central
           - audio
+        NSHealthShareUsageDescription: "Lire la fréquence cardiaque transmise par ta montre via Santé, pour le coaching en direct."          
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.coachrun.app
         PRODUCT_NAME: CoachRun
         ENABLE_BITCODE: "NO"
+        CODE_SIGN_ENTITLEMENTS: CoachRun.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
 
